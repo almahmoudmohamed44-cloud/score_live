@@ -1,0 +1,25 @@
+import 'dart:convert';
+import 'package:http/http.dart' as http;
+import '../models/match_model.dart';
+
+class ApiService {
+  static const String _baseUrl = 'https://api-sports.io';
+  static const String _apiKey = '19f7a88a9a9a32951dc8693ecc19ad8e'; // ضع مفتاحك هنا
+
+  Future<List<MatchModel>> fetchLiveMatches() async {
+    final response = await http.get(
+      Uri.parse('$_baseUrl/fixtures?live=all'),
+      headers: {
+        'x-apisports-key': _apiKey,
+      },
+    );
+
+    if (response.statusCode == 200) {
+      final data = json.decode(response.body);
+      final List matchesJson = data['response'];
+      return matchesJson.map((json) => MatchModel.fromJson(json)).toList();
+    } else {
+      throw Exception('فشل في جلب المباريات: ${response.statusCode}');
+    }
+  }
+}

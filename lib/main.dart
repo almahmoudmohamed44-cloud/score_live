@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:async';
 import 'alert_helper.dart';
 import 'dart:convert';
@@ -16,113 +17,279 @@ class ApiService {
   static const String _apiKey = '19f7a88a9a9a32951dc8693ecc19ad8e'; // <-- الصق مفتاحك هنا
 static const String _fdToken = '1cab4beaf6c2414e804fc905d1245562';
 
-    Future<List<MatchModel>> fetchTodayMatches() async {
+   Future<List<MatchModel>> fetchTodayMatches() async {
     final now = DateTime.now();
-    final dateStr =
-        '${now.year}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}';
+    // جلب مباريات 4 أيام: أمس (النتائج المنتهية) + اليوم + غداً + بعد غد (القادمة)
+    final List<DateTime> targetDays = [
+      now.subtract(const Duration(days: 1)),
+      now,
+      now.add(const Duration(days: 1)),
+      now.add(const Duration(days: 2)),
+    ];
 
-    // الدوريات الكبرى + الدوري السعودي
-       const Map<int, Map<String, String>> leagues = {
-      2: {'slug': 'uefa.champions', 'name': 'دوري أبطال أوروبا', 'country': 'أوروبا'},
-      39: {'slug': 'eng.1', 'name': 'الدوري الإنجليزي الممتاز', 'country': 'إنجلترا'},
-      140: {'slug': 'esp.1', 'name': 'الدوري الإسباني', 'country': 'إسبانيا'},
-      135: {'slug': 'ita.1', 'name': 'الدوري الإيطالي', 'country': 'إيطاليا'},
-      78: {'slug': 'ger.1', 'name': 'الدوري الألماني', 'country': 'ألمانيا'},
-      61: {'slug': 'fra.1', 'name': 'الدوري الفرنسي', 'country': 'فرنسا'},
-      307: {'slug': 'ksa.1', 'name': 'دوري روشن السعودي', 'country': 'السعودية'},
-      233: {'slug': 'egy.1', 'name': 'الدوري المصري الممتاز', 'country': 'مصر'},
-      200: {'slug': 'mar.1', 'name': 'الدوري المغربي', 'country': 'المغرب'},
-      301: {'slug': 'uae.1', 'name': 'الدوري الإماراتي', 'country': 'الإمارات'},
-      305: {'slug': 'qat.1', 'name': 'دوري نجوم قطر', 'country': 'قطر'},
-      17: {'slug': 'afc.champions', 'name': 'دوري أبطال آسيا', 'country': 'آسيا'},
-      12: {'slug': 'caf.champions', 'name': 'دوري أبطال أفريقيا', 'country': 'أفريقيا'},
+    const Map<String, Map<String, dynamic>> leagues = {
+      'uefa.champions': {'id': 2, 'name': 'دوري أبطال أوروبا', 'country': 'أوروبا'},
+      'eng.1': {'id': 39, 'name': 'الدوري الإنجليزي الممتاز', 'country': 'إنجلترا'},
+      'esp.1': {'id': 140, 'name': 'الدوري الإسباني', 'country': 'إسبانيا'},
+      'ita.1': {'id': 135, 'name': 'الدوري الإيطالي', 'country': 'إيطاليا'},
+      'ger.1': {'id': 78, 'name': 'الدوري الألماني', 'country': 'ألمانيا'},
+      'fra.1': {'id': 61, 'name': 'الدوري الفرنسي', 'country': 'فرنسا'},
+      'ksa.1': {'id': 307, 'name': 'دوري روشن السعودي', 'country': 'السعودية'},
+      'egy.1': {'id': 233, 'name': 'الدوري المصري الممتاز', 'country': 'مصر'},
+      'afc.champions': {'id': 12, 'name': 'دوري أبطال آسيا للنخبة', 'country': 'آسيا'},
     };
 
-      
-
-
-    final List<MatchModel> allMatches = [];
     final host = ['site', 'api', 'espn', 'com'].join('.');
+    final List<MatchModel> allMatches = [];
+    final Set<int> seenIds = {};
 
     for (final entry in leagues.entries) {
-      final leagueId = entry.key;
-      final info = entry.value;
-      final path = ['', 'apis', 'site', 'v2', 'sports', 'soccer', info['slug']!, 'scoreboard'].join('/');
-      final uri = Uri.https(host, path, {'dates': dateStr});
+      final path = [
+        '',
+        'apis',
+        'site',
+        'v2',
+        'sports',
+        'soccer',
+        entry.key,
+        'scoreboard'
+      ].join('/');
 
-      try {
-        final response = await http.get(uri);
-        if (response.statusCode == 200) {
-          final data = json.decode(response.body);
-          final List events = data['events'] ?? [];
-          final String leagueLogo = '';
+      for (final day in targetDays) {
+        final dStr =
+            '${day.year}${day.month.toString().padLeft(2, '0')}${day.day.toString().padLeft(2, '0')}';
+        try {
+          final uri = Uri.https(host, path, {'dates': dStr});
+          final response = await http.get(uri);
 
-          for (final ev in events) {
-            final comp = (ev['competitions'] as List).first;
-            final List competitors = comp['competitors'] ?? [];
-            final home = competitors.firstWhere((c) => c['homeAway'] == 'home', orElse: () => {});
-            final away = competitors.firstWhere((c) => c['homeAway'] == 'away', orElse: () => {});
+          if (response.statusCode == 200) {
+            final data = json.decode(response.body);
+            final List events = data['events'] ?? [];
+            final List leaguesList = data['leagues'] ?? [];
+            final List logosList = leaguesList.isNotEmpty
+                ? (leaguesList[0]['logos'] ?? [])
+                : [];
+            final String leagueLogo = logosList.isNotEmpty
+                ? (logosList[0]['href'] ?? '')
+                : '';
 
-            final statusType = ev['status']?['type']?['name'] ?? 'STATUS_SCHEDULED';
-            String shortStatus = 'NS';
-            if (statusType == 'STATUS_FINAL') shortStatus = 'FT';
-            if (statusType == 'STATUS_IN_PROGRESS' || statusType == 'STATUS_HALFTIME') shortStatus = 'LIVE';
+            for (final ev in events) {
+              final int fId = int.tryParse(ev['id']?.toString() ?? '0') ?? 0;
+              if (fId == 0 || seenIds.contains(fId)) continue;
+              seenIds.add(fId);
 
-            String formattedTime = '--:--';
-            String formattedDate = '';
-            if (ev['date'] != null) {
-              final dt = DateTime.parse(ev['date']).toLocal();
-              formattedTime = '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
-              formattedDate = '${dt.day}/${dt.month}/${dt.year}';
+              final List compsList = ev['competitions'] ?? [];
+              final comp = compsList.isNotEmpty ? compsList[0] : null;
+              if (comp == null) continue;
+              final List competitors = comp['competitors'] ?? [];
+              if (competitors.length < 2) continue;
+
+              final home = competitors.firstWhere(
+                (c) => c['homeAway'] == 'home',
+                orElse: () => competitors[0],
+              );
+              final away = competitors.firstWhere(
+                (c) => c['homeAway'] == 'away',
+                orElse: () => competitors[1],
+              );
+
+              final state = ev['status']?['type']?['state'] ?? 'pre';
+              String statusShort = 'NS';
+              if (state == 'in') {
+                statusShort = 'LIVE';
+              } else if (state == 'post') {
+                statusShort = 'FT';
+              }
+
+              final dt = DateTime.tryParse(ev['date'] ?? '')?.toLocal() ?? now;
+              final matchDate =
+                  '${dt.day.toString().padLeft(2, '0')}/${dt.month.toString().padLeft(2, '0')}/${dt.year}';
+              final matchTime =
+                  '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
+
+              allMatches.add(MatchModel(
+                fixtureId: fId,
+                leagueId: entry.value['id'],
+                leagueName: entry.value['name'],
+                leagueCountry: entry.value['country'],
+                leagueRound: ev['season']?['slug'] ?? '',
+                venueName: comp['venue']?['fullName'] ?? '',
+                venueCity: comp['venue']?['address']?['city'] ?? '',
+                referee: '',
+                leagueLogo: leagueLogo,
+                homeTeamId: int.tryParse(home['team']?['id']?.toString() ?? '0') ?? 0,
+                awayTeamId: int.tryParse(away['team']?['id']?.toString() ?? '0') ?? 0,
+                homeTeam: home['team']?['shortDisplayName'] ?? home['team']?['displayName'] ?? '',
+                awayTeam: away['team']?['shortDisplayName'] ?? away['team']?['displayName'] ?? '',
+                homeLogo: home['team']?['logo'] ?? '',
+                awayLogo: away['team']?['logo'] ?? '',
+                homeGoals: state == 'pre' ? null : int.tryParse(home['score']?.toString() ?? '0'),
+                awayGoals: state == 'pre' ? null : int.tryParse(away['score']?.toString() ?? '0'),
+                status: statusShort,
+                elapsed: int.tryParse(
+                  (ev['status']?['displayClock'] ?? '')
+                      .toString()
+                      .replaceAll("'", '')
+                      .split('+')
+                      .first,
+                ),
+                matchDate: matchDate,
+                matchTime: matchTime,
+              ));
             }
-
-            allMatches.add(MatchModel(
-              fixtureId: int.tryParse(ev['id']?.toString() ?? '0') ?? 0,
-              leagueId: leagueId,
-              homeTeamId: int.tryParse(home['team']?['id']?.toString() ?? '0') ?? 0,
-              awayTeamId: int.tryParse(away['team']?['id']?.toString() ?? '0') ?? 0,
-              leagueName: info['name']!,
-              leagueCountry: info['country']!,
-              leagueLogo: leagueLogo,
-              leagueRound: ev['season']?['slug'] ?? '',
-              venueName: comp['venue']?['fullName'] ?? 'غير محدد',
-              venueCity: comp['venue']?['address']?['city'] ?? '',
-              referee: 'غير معلن',
-              homeTeam: home['team']?['shortDisplayName'] ?? home['team']?['displayName'] ?? '',
-              awayTeam: away['team']?['shortDisplayName'] ?? away['team']?['displayName'] ?? '',
-              homeLogo: home['team']?['logo'] ?? '',
-              awayLogo: away['team']?['logo'] ?? '',
-              homeGoals: int.tryParse(home['score']?.toString() ?? ''),
-              awayGoals: int.tryParse(away['score']?.toString() ?? ''),
-              status: shortStatus,
-              elapsed: int.tryParse(ev['status']?['displayClock']?.toString().replaceAll("'", '') ?? ''),
-              matchTime: formattedTime,
-              matchDate: formattedDate,
-            ));
           }
-        }
-      } catch (_) {}
+        } catch (_) {}
+      }
+    }
+
+    if (allMatches.isEmpty) {
+      throw Exception('الاستجابة فارغة من السيرفر - تحقق من اتصال الإنترنت أو الـ VPN');
     }
     return allMatches;
-  }
+  }  
 
-  Future<Map<String, dynamic>> fetchMatchFullDetails(int fixtureId) async {
-    final response = await http.get(
-      Uri.parse('$_baseUrl/fixtures?id=$fixtureId'),
-      headers: {'x-apisports-key': _apiKey},
-    );
+    Future<Map<String, dynamic>> fetchMatchDetails(int fixtureId) async {
+    final host = ['site', 'api', 'espn', 'com'].join('.');
+    final path = ['', 'apis', 'site', 'v2', 'sports', 'soccer', 'all', 'summary'].join('/');
+    final uri = Uri.https(host, path, {'event': '$fixtureId'});
 
+    final response = await http.get(uri);
     if (response.statusCode == 200) {
       final data = json.decode(response.body);
-      final List list = data['response'];
-      if (list.isNotEmpty) {
-        return list.first as Map<String, dynamic>;
+
+      // 1. استخراج الأهداف والبطاقات ومسجليها
+      final List rawEvents = data['keyEvents'] ?? [];
+      final List<Map<String, dynamic>> events = [];
+      for (final e in rawEvents) {
+        final typeText = (e['type']?['text'] ?? '').toString().toLowerCase();
+        String eventType = 'Event';
+        if (typeText.contains('goal') || (e['scoringPlay'] == true)) {
+          eventType = 'Goal';
+        } else if (typeText.contains('yellow') || typeText.contains('red') || typeText.contains('card')) {
+          eventType = 'Card';
+        } else if (typeText.contains('sub')) {
+          eventType = 'subst';
+        }
+
+        final participants = (e['participants'] as List?) ?? [];
+        final playerName = participants.isNotEmpty
+            ? (participants.first['athlete']?['displayName'] ?? '')
+            : (e['shortText'] ?? e['text'] ?? '');
+
+        events.add({
+          'time': {'elapsed': e['clock']?['displayValue'] ?? ''},
+          'team': {'id': int.tryParse(e['team']?['id']?.toString() ?? '0') ?? 0},
+          'player': {'name': playerName},
+          'type': eventType,
+          'detail': e['type']?['text'] ?? '',
+        });
       }
-      throw Exception('لا توجد تفاصيل إضافية لهذه المباراة');
-    } else {
-      throw Exception('فشل جلب التفاصيل (${response.statusCode})');
+
+      // 2. استخراج خطة اللعب والتشكيلة الأساسية والاحتياطية
+      final List rosters = data['rosters'] ?? [];
+      final List<Map<String, dynamic>> lineups = [];
+      for (final r in rosters) {
+        final List rosterPlayers = r['roster'] ?? [];
+        final List startXI = [];
+        final List substitutes = [];
+
+               final startersRaw = rosterPlayers.where((p) => p['starter'] == true).toList();
+        startersRaw.sort((a, b) {
+          final int placeA = int.tryParse(a['formationPlace']?.toString() ?? '99') ?? 99;
+          final int placeB = int.tryParse(b['formationPlace']?.toString() ?? '99') ?? 99;
+          if (placeA != placeB) return placeA.compareTo(placeB);
+
+          int posRank(String pos) {
+            if (pos.startsWith('G')) return 1;
+            if (pos.endsWith('B') || pos == 'D' || pos == 'CD') return 2;
+            if (pos.endsWith('M') || pos == 'M') return 3;
+            return 4;
+          }
+          return posRank(a['position']?['abbreviation'] ?? '')
+              .compareTo(posRank(b['position']?['abbreviation'] ?? ''));
+        });
+
+        final List<int> formationLines = (r['formation'] ?? '4-3-3')
+            .toString()
+            .split('-')
+            .map((e) => int.tryParse(e.trim()) ?? 0)
+            .where((n) => n > 0)
+            .toList();
+       final List<int> rowsDistribution = formationLines.isNotEmpty ? [1, ...formationLines] : <int>[1, 4, 3, 3];
+
+        int currentRow = 1;
+        int colInRow = 1;
+        int countInCurrentRow = 0;
+
+        for (final p in startersRaw) {
+          final int maxInThisRow = (currentRow - 1 < rowsDistribution.length)
+              ? rowsDistribution[currentRow - 1]
+              : 4;
+          if (countInCurrentRow >= maxInThisRow) {
+            currentRow++;
+            colInRow = 1;
+            countInCurrentRow = 0;
+          }
+
+          startXI.add({
+            'player': {
+              'name': p['athlete']?['shortName'] ?? p['athlete']?['displayName'] ?? '',
+              'number': p['jersey'] ?? '',
+              'pos': p['position']?['abbreviation'] ?? '',
+              'grid': '$currentRow:$colInRow',
+            }
+          });
+          colInRow++;
+          countInCurrentRow++;
+        }
+
+        for (final p in rosterPlayers.where((p) => p['starter'] != true)) {
+          substitutes.add({
+            'player': {
+              'name': p['athlete']?['shortName'] ?? p['athlete']?['displayName'] ?? '',
+              'number': p['jersey'] ?? '',
+              'pos': p['position']?['abbreviation'] ?? '',
+            }
+          });
+        }
+
+        lineups.add({
+          'team': {
+            'id': int.tryParse(r['team']?['id']?.toString() ?? '0') ?? 0,
+            'name': r['team']?['displayName'] ?? '',
+         'logo': ((r['team']?['logos'] as List?)?.isNotEmpty == true) ? (r['team']['logos'][0]['href'] ?? '') : '', 
+          },
+          'formation': r['formation'] ?? 'غير معلنة',
+          'startXI': startXI,
+          'substitutes': substitutes,
+        });
+      }
+
+      // 3. استخراج الإحصائيات
+      final List boxTeams = data['boxscore']?['teams'] ?? [];
+      final List<Map<String, dynamic>> statistics = [];
+      for (final bt in boxTeams) {
+        final List rawStats = bt['statistics'] ?? [];
+        statistics.add({
+          'team': {'name': bt['team']?['displayName'] ?? ''},
+          'statistics': rawStats
+              .map((s) => {
+                    'type': s['label'] ?? s['name'] ?? '',
+                    'value': s['displayValue'] ?? '0',
+                  })
+              .toList(),
+        });
+      }
+
+      return {
+        'events': events,
+        'lineups': lineups,
+        'statistics': statistics,
+      };
     }
+    return {'events': [], 'lineups': [], 'statistics': []};
   }
+
 
      Future<List<dynamic>> fetchStandings(int leagueId) async {
     const Map<int, String> espnLeagues = {
@@ -196,7 +363,7 @@ static const String _fdToken = '1cab4beaf6c2414e804fc905d1245562';
     }
   }
 
-    Future<List<MatchModel>> fetchTeamFixtures(int teamId) async {
+      Future<List<MatchModel>> fetchTeamFixtures(int teamId) async {
     final host = ['site', 'api', 'espn', 'com'].join('.');
     final path = ['', 'apis', 'site', 'v2', 'sports', 'soccer', 'all', 'teams', '$teamId', 'schedule'].join('/');
     final uri = Uri.https(host, path);
@@ -208,58 +375,74 @@ static const String _fdToken = '1cab4beaf6c2414e804fc905d1245562';
       final List<MatchModel> matches = [];
 
       for (final ev in events) {
-        final comp = (ev['competitions'] as List).first;
+        final comp = (ev['competitions'] as List?)?.firstOrNull;
+        if (comp == null) continue;
         final List competitors = comp['competitors'] ?? [];
-        final home = competitors.firstWhere((c) => c['homeAway'] == 'home', orElse: () => {});
-        final away = competitors.firstWhere((c) => c['homeAway'] == 'away', orElse: () => {});
+        if (competitors.length < 2) continue;
 
-        final statusType = ev['status']?['type']?['name'] ?? 'STATUS_SCHEDULED';
-        String shortStatus = 'NS';
-        if (statusType == 'STATUS_FINAL') shortStatus = 'FT';
-        if (statusType == 'STATUS_IN_PROGRESS' || statusType == 'STATUS_HALFTIME') shortStatus = 'LIVE';
+        final home = competitors.firstWhere(
+          (c) => c['homeAway'] == 'home',
+          orElse: () => competitors[0],
+        );
+        final away = competitors.firstWhere(
+          (c) => c['homeAway'] == 'away',
+          orElse: () => competitors[1],
+        );
 
-        String formattedTime = '--:--';
-        String formattedDate = '';
-        if (ev['date'] != null) {
-          final dt = DateTime.parse(ev['date']).toLocal();
-          formattedTime = '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
-          formattedDate = '${dt.day}/${dt.month}/${dt.year}';
+        final statusObj = comp['status']?['type'] ?? ev['status']?['type'] ?? {};
+        final bool isCompleted = statusObj['completed'] == true || statusObj['state'] == 'post';
+        final bool isInProgress = statusObj['state'] == 'in';
+
+        String statusShort = 'NS';
+        if (isInProgress) {
+          statusShort = 'LIVE';
+        } else if (isCompleted) {
+          statusShort = 'FT';
         }
 
-        final homeScoreRaw = home['score'];
-        final awayScoreRaw = away['score'];
-        final int? homeGoals = homeScoreRaw is Map
-            ? (homeScoreRaw['value'] as num?)?.toInt()
-            : int.tryParse(homeScoreRaw?.toString() ?? '');
-        final int? awayGoals = awayScoreRaw is Map
-            ? (awayScoreRaw['value'] as num?)?.toInt()
-            : int.tryParse(awayScoreRaw?.toString() ?? '');
+        final dt = DateTime.tryParse(ev['date'] ?? '')?.toLocal() ?? DateTime.now();
+        final matchDate =
+            '${dt.day.toString().padLeft(2, '0')}/${dt.month.toString().padLeft(2, '0')}/${dt.year}';
+        final matchTime =
+            '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
 
-        matches.add(MatchModel(
+        int? parseScore(dynamic s) {
+          if (s == null) return null;
+          if (s is num) return s.toInt();
+          if (s is Map) {
+            return int.tryParse((s['displayValue'] ?? s['value'] ?? '').toString());
+          }
+          return int.tryParse(s.toString());
+        }
+
+               matches.add(MatchModel(
           fixtureId: int.tryParse(ev['id']?.toString() ?? '0') ?? 0,
           leagueId: 0,
+          leagueName: ev['league']?['name'] ?? comp['league']?['name'] ?? '',
+          leagueCountry: '',
+          leagueRound: '',
+          venueName: comp['venue']?['fullName'] ?? '',
+          venueCity: comp['venue']?['address']?['city'] ?? '',
+         referee: '',
+          leagueLogo: '',   
           homeTeamId: int.tryParse(home['team']?['id']?.toString() ?? '0') ?? 0,
           awayTeamId: int.tryParse(away['team']?['id']?.toString() ?? '0') ?? 0,
-          leagueName: ev['league']?['name'] ?? 'مباراة رسمية',
-          leagueCountry: '',
-          leagueLogo: '',
-          leagueRound: '',
-          venueName: comp['venue']?['fullName'] ?? 'غير محدد',
-          venueCity: comp['venue']?['address']?['city'] ?? '',
-          referee: 'غير معلن',
           homeTeam: home['team']?['shortDisplayName'] ?? home['team']?['displayName'] ?? '',
           awayTeam: away['team']?['shortDisplayName'] ?? away['team']?['displayName'] ?? '',
-          homeLogo: (home['team']?['logos'] as List?)?.firstOrNull?['href'] ?? '',
-          awayLogo: (away['team']?['logos'] as List?)?.firstOrNull?['href'] ?? '',
-          homeGoals: homeGoals,
-          awayGoals: awayGoals,
-          status: shortStatus,
+          homeLogo: home['team']?['logo'] ?? '',
+          awayLogo: away['team']?['logo'] ?? '',
+          homeGoals: statusShort == 'NS' ? null : parseScore(home['score']),
+          awayGoals: statusShort == 'NS' ? null : parseScore(away['score']),
+          status: statusShort,
           elapsed: null,
-          matchTime: formattedTime,
-          matchDate: formattedDate,
+          matchDate: matchDate,
+          matchTime: matchTime,
         ));
       }
-      return matches;
+
+      final upcoming = matches.where((m) => m.status == 'NS' || m.status == 'LIVE').toList();
+      final finished = matches.where((m) => m.status == 'FT').toList().reversed.toList();
+      return [...upcoming, ...finished];
     }
     return [];
   }
@@ -366,7 +549,10 @@ static const String _fdToken = '1cab4beaf6c2414e804fc905d1245562';
         final team = athlete['team'] ?? {};
         return {
           'name': athlete['displayName'] ?? athlete['shortName'] ?? '',
-          'photo': athlete['headshot']?['href'] ?? '',
+         'photo': athlete['id'] != null
+    ? 'https://${['a', 'espncdn', 'com'].join('.')}/i/headshots/soccer/players/full/${athlete['id']}.png'
+    : '',
+
           'team': team['shortDisplayName'] ?? team['displayName'] ?? '',
           'goals': (item['value'] as num?)?.toInt() ?? 0,
         };
@@ -411,8 +597,267 @@ static const String _fdToken = '1cab4beaf6c2414e804fc905d1245562';
     }
     return [];
   }
+      }
+    Future<List<String>> fetchGoalScorers(int fixtureId) async {
+    final details = await fetchMatchDetails(fixtureId);
+    final List events = details['events'] ?? [];
+    return events
+        .where((e) => e['type'] == 'Goal')
+        .map<String>((e) {
+          final player = e['player']?['name'] ?? '';
+          final time = e['time']?['elapsed'] ?? '';
+          return '$player ($time)';
+        })
+        .toList();
+  }
 
-}
+  Future<Map<String, dynamic>> fetchMatchDetails(int fixtureId) async {
+    final host = ['site', 'api', 'espn', 'com'].join('.');
+    final path = ['', 'apis', 'site', 'v2', 'sports', 'soccer', 'all', 'summary'].join('/');
+    final uri = Uri.https(host, path, {'event': '$fixtureId'});
+
+    final response = await http.get(uri);
+    if (response.statusCode == 200) {
+      final data = json.decode(response.body);
+
+      final List rawEvents = data['keyEvents'] ?? [];
+      final List<Map<String, dynamic>> events = [];
+      for (final e in rawEvents) {
+        final typeText = (e['type']?['text'] ?? '').toString().toLowerCase();
+        String eventType = 'Event';
+        if (typeText.contains('goal') || (e['scoringPlay'] == true)) {
+          eventType = 'Goal';
+        } else if (typeText.contains('yellow') || typeText.contains('red') || typeText.contains('card')) {
+          eventType = 'Card';
+        } else if (typeText.contains('sub')) {
+          eventType = 'subst';
+        }
+
+        final participants = (e['participants'] as List?) ?? [];
+        final playerName = participants.isNotEmpty
+            ? (participants.first['athlete']?['displayName'] ?? '')
+            : (e['shortText'] ?? e['text'] ?? '');
+
+        events.add({
+          'time': {'elapsed': e['clock']?['displayValue'] ?? ''},
+          'team': {'id': int.tryParse(e['team']?['id']?.toString() ?? '0') ?? 0},
+          'player': {'name': playerName},
+          'type': eventType,
+          'detail': e['type']?['text'] ?? '',
+        });
+      }
+
+      final List rosters = data['rosters'] ?? [];
+      final List<Map<String, dynamic>> lineups = [];
+      for (final r in rosters) {
+        final List rosterPlayers = r['roster'] ?? [];
+        final List startXI = [];
+        final List substitutes = [];
+
+        for (final p in rosterPlayers) {
+          final playerObj = {
+            'player': {
+              'name': p['athlete']?['displayName'] ?? p['athlete']?['shortName'] ?? '',
+              'number': p['jersey'] ?? '',
+              'pos': p['position']?['abbreviation'] ?? '',
+            }
+          };
+          if (p['starter'] == true) {
+            startXI.add(playerObj);
+          } else {
+            substitutes.add(playerObj);
+          }
+        }
+
+        lineups.add({
+          'team': {
+            'id': int.tryParse(r['team']?['id']?.toString() ?? '0') ?? 0,
+            'name': r['team']?['displayName'] ?? '',
+          'logo': ((r['team']?['logos'] as List?)?.isNotEmpty == true) ? (r['team']['logos'][0]['href'] ?? '') : '',
+          },
+          'formation': r['formation'] ?? 'غير معلنة',
+          'startXI': startXI,
+          'substitutes': substitutes,
+        });
+      }
+
+      final List boxTeams = data['boxscore']?['teams'] ?? [];
+      final List<Map<String, dynamic>> statistics = [];
+      for (final bt in boxTeams) {
+        final List rawStats = bt['statistics'] ?? [];
+        statistics.add({
+          'team': {'name': bt['team']?['displayName'] ?? ''},
+          'statistics': rawStats
+              .map((s) => {
+                    'type': s['label'] ?? s['name'] ?? '',
+                    'value': s['displayValue'] ?? '0',
+                  })
+              .toList(),
+        });
+      }
+
+      return {
+        'events': events,
+        'lineups': lineups,
+        'statistics': statistics,
+      };
+    }
+    return {'events': [], 'lineups': [], 'statistics': []};
+  }
+
+  Future<List<dynamic>> fetchStandings(int leagueId) async {
+    const Map<int, String> espnLeagues = {
+      2: 'uefa.champions',
+      39: 'eng.1',
+      140: 'esp.1',
+      135: 'ita.1',
+      78: 'ger.1',
+      61: 'fra.1',
+      307: 'ksa.1',
+      233: 'egy.1',
+      12: 'afc.champions',
+    };
+
+    final slug = espnLeagues[leagueId];
+    if (slug == null) {
+      throw Exception('الترتيب المباشر متاح للدوريات الكبرى والعربية');
+    }
+
+    final host = ['site', 'web', 'api', 'espn', 'com'].join('.');
+    final path = ['', 'apis', 'v2', 'sports', 'soccer', slug, 'standings'].join('/');
+    final uri = Uri.https(host, path);
+
+    final response = await http.get(uri);
+
+    if (response.statusCode == 200) {
+      final data = json.decode(response.body);
+      final List children = data['children'] ?? [];
+      if (children.isNotEmpty) {
+        final List entries = children.first['standings']?['entries'] ?? [];
+        return entries.map((entry) {
+          final team = entry['team'] ?? {};
+          final List stats = entry['stats'] ?? [];
+
+          int getStat(String name) {
+            final s = stats.firstWhere(
+              (item) => item['name'] == name,
+              orElse: () => {'value': 0},
+            );
+            return (s['value'] as num?)?.toInt() ?? 0;
+          }
+
+          final logos = team['logos'] as List?;
+          final logoUrl = (logos != null && logos.isNotEmpty)
+              ? logos.first['href'] ?? ''
+              : '';
+
+          return {
+            'rank': getStat('rank'),
+            'points': getStat('points'),
+            'team': {
+              'id': int.tryParse(team['id']?.toString() ?? '0') ?? 0,
+              'name': team['shortDisplayName'] ?? team['displayName'] ?? '',
+              'logo': logoUrl,
+            },
+            'all': {
+              'played': getStat('gamesPlayed'),
+              'win': getStat('wins'),
+              'lose': getStat('losses'),
+            },
+          };
+        }).toList();
+      }
+      return [];
+    } else {
+      throw Exception('خطأ الاتصال (${response.statusCode})');
+    }
+  }
+
+  Future<List<MatchModel>> fetchTeamFixtures(int teamId) async {
+    final host = ['site', 'api', 'espn', 'com'].join('.');
+    final path = ['', 'apis', 'site', 'v2', 'sports', 'soccer', 'all', 'teams', '$teamId', 'schedule'].join('/');
+    final uri = Uri.https(host, path);
+
+    final response = await http.get(uri);
+    if (response.statusCode == 200) {
+      final data = json.decode(response.body);
+      final List events = data['events'] ?? [];
+      final List<MatchModel> matches = [];
+
+      for (final ev in events) {
+      final List compsList = ev['competitions'] ?? [];
+final comp = compsList.isNotEmpty ? compsList[0] : null;
+        if (comp == null) continue;
+        final List competitors = comp['competitors'] ?? [];
+        if (competitors.length < 2) continue;
+
+        final home = competitors.firstWhere(
+          (c) => c['homeAway'] == 'home',
+          orElse: () => competitors[0],
+        );
+        final away = competitors.firstWhere(
+          (c) => c['homeAway'] == 'away',
+          orElse: () => competitors[1],
+        );
+
+        final statusObj = comp['status']?['type'] ?? ev['status']?['type'] ?? {};
+        final bool isCompleted = statusObj['completed'] == true || statusObj['state'] == 'post';
+        final bool isInProgress = statusObj['state'] == 'in';
+
+        String statusShort = 'NS';
+        if (isInProgress) {
+          statusShort = 'LIVE';
+        } else if (isCompleted) {
+          statusShort = 'FT';
+        }
+
+        final dt = DateTime.tryParse(ev['date'] ?? '')?.toLocal() ?? DateTime.now();
+        final matchDate =
+            '${dt.day.toString().padLeft(2, '0')}/${dt.month.toString().padLeft(2, '0')}/${dt.year}';
+        final matchTime =
+            '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
+
+        int? parseScore(dynamic s) {
+          if (s == null) return null;
+          if (s is num) return s.toInt();
+          if (s is Map) {
+            return int.tryParse((s['displayValue'] ?? s['value'] ?? '').toString());
+          }
+          return int.tryParse(s.toString());
+        }
+
+        matches.add(MatchModel(
+          fixtureId: int.tryParse(ev['id']?.toString() ?? '0') ?? 0,
+          leagueId: 0,
+          leagueName: ev['league']?['name'] ?? comp['league']?['name'] ?? '',
+          leagueCountry: '',
+          leagueRound: '',
+          venueName: comp['venue']?['fullName'] ?? '',
+          venueCity: comp['venue']?['address']?['city'] ?? '',
+          referee: '',
+          leagueLogo: '',
+          homeTeamId: int.tryParse(home['team']?['id']?.toString() ?? '0') ?? 0,
+          awayTeamId: int.tryParse(away['team']?['id']?.toString() ?? '0') ?? 0,
+          homeTeam: home['team']?['shortDisplayName'] ?? home['team']?['displayName'] ?? '',
+          awayTeam: away['team']?['shortDisplayName'] ?? away['team']?['displayName'] ?? '',
+          homeLogo: home['team']?['logo'] ?? '',
+          awayLogo: away['team']?['logo'] ?? '',
+          homeGoals: statusShort == 'NS' ? null : parseScore(home['score']),
+          awayGoals: statusShort == 'NS' ? null : parseScore(away['score']),
+          status: statusShort,
+          elapsed: null,
+          matchDate: matchDate,
+          matchTime: matchTime,
+        ));
+      }
+
+      final upcoming = matches.where((m) => m.status == 'NS' || m.status == 'LIVE').toList();
+      final finished = matches.where((m) => m.status == 'FT').toList().reversed.toList();
+      return [...upcoming, ...finished];
+    }
+    return [];
+  }
+
 
 class MatchModel {
   final int fixtureId;
@@ -1008,7 +1453,7 @@ class _MatchDetailsScreenState extends State<MatchDetailsScreen> {
   @override
   void initState() {
     super.initState();
-    _detailsFuture = _apiService.fetchMatchFullDetails(widget.match.fixtureId);
+       _detailsFuture = _apiService.fetchMatchDetails(widget.match.fixtureId);
   }
 
   @override
@@ -1905,17 +2350,11 @@ class LeaguesAndTeamsDrawer extends StatelessWidget {
     {'id': 78, 'name': 'الدوري الألماني (البوندسليغا)', 'icon': '🇩🇪'},
     {'id': 61, 'name': 'الدوري الفرنسي (الليغ 1)', 'icon': '🇫🇷'},
     {'id': 307, 'name': 'دوري روشن السعودي', 'icon': '🇸🇦'},
-        {'id': 233, 'name': 'الدوري المصري الممتاز', 'icon': '🇪🇬'},
-    {'id': 200, 'name': 'الدوري المغربي', 'icon': '🇲🇦'},
-    {'id': 301, 'name': 'الدوري الإماراتي', 'icon': '🇦🇪'},
-    {'id': 305, 'name': 'دوري نجوم قطر', 'icon': '🇶🇦'},
-    {'id': 17,  'name': 'دوري أبطال آسيا', 'icon': '🏆'},
-    {'id': 12,  'name': 'دوري أبطال أفريقيا', 'icon': '🏆'},
-
+    {'id': 233, 'name': 'الدوري المصري الممتاز', 'icon': '🇪🇬'},
+    {'id': 12, 'name': 'دوري أبطال آسيا للنخبة', 'icon': '🌏'},
   ];
 
-
-   @override
+  @override
   Widget build(BuildContext context) {
     return Drawer(
       backgroundColor: const Color(0xFF1A1A1A),
@@ -1949,18 +2388,17 @@ class LeaguesAndTeamsDrawer extends StatelessWidget {
                 return ExpansionTile(
                   leading: Text(league['icon'],
                       style: const TextStyle(fontSize: 20)),
-                  title: Row(
+                  title: Text(
+                    league['name'],
+                    style: const TextStyle(
+                        fontSize: 14, fontWeight: FontWeight.bold),
+                  ),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
                     children: [
-                      Expanded(
-                        child: Text(
-                          league['name'],
-                          style: const TextStyle(
-                              fontSize: 13, fontWeight: FontWeight.bold),
-                        ),
-                      ),
                       IconButton(
                         icon: const Icon(Icons.leaderboard,
-                            color: Color(0xFF33A87E), size: 20),
+                            color: Color(0xFF33A87E), size: 22),
                         tooltip: 'جدول الترتيب',
                         onPressed: () {
                           Navigator.pop(context);
@@ -1978,9 +2416,9 @@ class LeaguesAndTeamsDrawer extends StatelessWidget {
                           );
                         },
                       ),
+                      const Icon(Icons.expand_more, color: Color(0xFF33A87E)),
                     ],
                   ),
-                  iconColor: const Color(0xFF33A87E),
                   children: [
                     _LeagueTeamsList(leagueId: league['id']),
                   ],
@@ -1993,59 +2431,84 @@ class LeaguesAndTeamsDrawer extends StatelessWidget {
     );
   }
 }
-class _LeagueTeamsList extends StatefulWidget {
+
+
+class _LeagueTeamsList extends StatelessWidget {
   final int leagueId;
   const _LeagueTeamsList({required this.leagueId});
 
-  @override
-  State<_LeagueTeamsList> createState() => _LeagueTeamsListState();
-}
+  Future<List<Map<String, dynamic>>> _fetchTeams() async {
+    const Map<int, String> espnLeagues = {
+      2: 'uefa.champions',
+      39: 'eng.1',
+      140: 'esp.1',
+      135: 'ita.1',
+      78: 'ger.1',
+      61: 'fra.1',
+      307: 'ksa.1',
+      233: 'egy.1',
+      301: 'uae.1',
+      200: 'mar.1',
+      12: 'afc.champions',
+    };
 
-class _LeagueTeamsListState extends State<_LeagueTeamsList> {
-  late Future<List<dynamic>> _teamsFuture;
+    final slug = espnLeagues[leagueId];
+    if (slug == null) return [];
 
-  @override
-  void initState() {
-    super.initState();
-    _teamsFuture = ApiService().fetchLeagueTeams(widget.leagueId);
+    final host = ['site', 'api', 'espn', 'com'].join('.');
+    final path = ['', 'apis', 'site', 'v2', 'sports', 'soccer', slug, 'teams'].join('/');
+    final uri = Uri.https(host, path);
+
+    final response = await http.get(uri);
+    if (response.statusCode == 200) {
+      final data = json.decode(response.body);
+      final List sports = data['sports'] ?? [];
+      if (sports.isNotEmpty) {
+        final List leagues = sports.first['leagues'] ?? [];
+        if (leagues.isNotEmpty) {
+          final List teams = leagues.first['teams'] ?? [];
+          return teams.map<Map<String, dynamic>>((item) {
+            final t = item['team'] ?? {};
+            final logos = t['logos'] as List?;
+            return {
+              'id': int.tryParse(t['id']?.toString() ?? '0') ?? 0,
+              'name': t['shortDisplayName'] ?? t['displayName'] ?? '',
+              'logo': (logos != null && logos.isNotEmpty) ? logos.first['href'] ?? '' : '',
+            };
+          }).toList();
+        }
+      }
+    }
+    return [];
   }
 
   @override
   Widget build(BuildContext context) {
-    return FutureBuilder<List<dynamic>>(
-      future: _teamsFuture,
+    return FutureBuilder<List<Map<String, dynamic>>>(
+      future: _fetchTeams(),
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting) {
           return const Padding(
-            padding: EdgeInsets.all(12),
+            padding: EdgeInsets.all(16),
             child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
-          );
-        } else if (snapshot.hasError) {
-          return Padding(
-            padding: const EdgeInsets.all(8.0),
-            child: Text('خطأ: ${snapshot.error}',
-                style: const TextStyle(color: Colors.redAccent, fontSize: 12)),
           );
         } else if (!snapshot.hasData || snapshot.data!.isEmpty) {
           return const Padding(
-            padding: EdgeInsets.all(8.0),
-            child: Text('لا توجد فرق متاحة', style: TextStyle(fontSize: 12)),
+            padding: EdgeInsets.all(16),
+            child: Text('لا توجد فرق متاحة حالياً',
+                style: TextStyle(color: Colors.grey, fontSize: 12)),
           );
         }
 
         final teams = snapshot.data!;
         return Column(
-          children: teams.map((item) {
-            final team = item['team'] ?? {};
+          children: teams.map((team) {
             return ListTile(
-              contentPadding: const EdgeInsets.only(right: 28, left: 16),
-              leading: team['logo'] != null
+              contentPadding: const EdgeInsets.only(right: 32, left: 16),
+              leading: team['logo'].toString().isNotEmpty
                   ? Image.network(team['logo'], width: 24, height: 24)
-                  : const Icon(Icons.shield, size: 22),
-              title: Text(team['name'] ?? '',
-                  style: const TextStyle(fontSize: 13)),
-              trailing: const Icon(Icons.arrow_forward_ios,
-                  size: 12, color: Color(0xFF33A87E)),
+                  : const Icon(Icons.shield, size: 20, color: Colors.grey),
+              title: Text(team['name'], style: const TextStyle(fontSize: 13)),
               onTap: () {
                 Navigator.pop(context);
                 Navigator.push(
@@ -2054,22 +2517,21 @@ class _LeagueTeamsListState extends State<_LeagueTeamsList> {
                     builder: (context) => Directionality(
                       textDirection: TextDirection.rtl,
                       child: TeamMatchesScreen(
-                        teamId: team['id'] ?? 0,
-                        teamName: team['name'] ?? '',
-teamLogo: team['logo'] ?? '',
-),
-),
-),
-);
-},
-);
-}).toList(),
-);
-},
-);
+                        teamId: team['id'],
+                        teamName: team['name'],
+                        teamLogo: team['logo'],
+                      ),
+                    ),
+                  ),
+                );
+              },
+            );
+          }).toList(),
+        );
+      },
+    );
+  }
 }
-}
-
 class TopScorersScreen extends StatelessWidget {
   final String title;
   final int? leagueId;
@@ -2082,22 +2544,110 @@ class TopScorersScreen extends StatelessWidget {
     this.teamId,
   });
 
+  Future<List<Map<String, dynamic>>> _fetchScorers() async {
+    const Map<int, String> espnLeagues = {
+      2: 'uefa.champions',
+      39: 'eng.1',
+      140: 'esp.1',
+      135: 'ita.1',
+      78: 'ger.1',
+      61: 'fra.1',
+      307: 'ksa.1',
+      233: 'egy.1',
+      301: 'uae.1',
+      200: 'mar.1',
+      12: 'afc.champions',
+    };
+
+    final host = ['site', 'web', 'api', 'espn', 'com'].join('.');
+
+    if (leagueId != null) {
+      final slug = espnLeagues[leagueId] ?? 'eng.1';
+      final path = ['', 'apis', 'site', 'v2', 'sports', 'soccer', slug, 'statistics'].join('/');
+      final uri = Uri.https(host, path);
+      final response = await http.get(uri);
+
+      if (response.statusCode == 200) {
+        final data = json.decode(response.body);
+        final List statsList = data['stats'] ?? [];
+        final goalsCat = statsList.firstWhere(
+          (s) => (s['name'] ?? '').toString().toLowerCase().contains('goal'),
+          orElse: () => statsList.isNotEmpty ? statsList.first : null,
+        );
+
+        if (goalsCat != null) {
+          final List leaders = goalsCat['leaders'] ?? [];
+          return leaders.map<Map<String, dynamic>>((item) {
+            final athlete = item['athlete'] ?? {};
+            final team = athlete['team'] ?? {};
+            final logos = team['logos'] as List?;
+            return {
+              'name': athlete['displayName'] ?? athlete['shortName'] ?? '',
+              'photo': (athlete['headshot'] is String)
+    ? athlete['headshot']
+    : (athlete['headshot']?['href'] ??
+        (athlete['id'] != null
+            ? 'https://' + ['a', 'espncdn', 'com'].join('.') + '/i/headshots/soccer/players/full/${athlete['id']}.png'
+            : '')),
+              'team': team['shortDisplayName'] ?? team['displayName'] ?? '',
+              'teamLogo': (logos != null && logos.isNotEmpty) ? logos.first['href'] ?? '' : '',
+              'goals': (item['value'] as num?)?.toInt() ?? 0,
+            };
+          }).toList();
+        }
+      }
+    } else if (teamId != null) {
+      final path = ['', 'apis', 'site', 'v2', 'sports', 'soccer', 'all', 'teams', '$teamId', 'roster'].join('/');
+      final uri = Uri.https(host, path);
+      final response = await http.get(uri);
+
+      if (response.statusCode == 200) {
+        final data = json.decode(response.body);
+        final List athletes = data['athletes'] ?? [];
+        final List<Map<String, dynamic>> players = [];
+
+        for (final a in athletes) {
+          final List stats = a['statistics']?['splits']?['categories'] ?? [];
+          int goals = 0;
+          for (final cat in stats) {
+            final List sList = cat['stats'] ?? [];
+            for (final st in sList) {
+              if (st['name'] == 'totalGoals' || st['name'] == 'goals') {
+                goals = (st['value'] as num?)?.toInt() ?? 0;
+              }
+            }
+          }
+          if (goals > 0) {
+            players.add({
+              'name': a['displayName'] ?? a['shortName'] ?? '',
+              'photo': a['headshot']?['href'] ?? '',
+              'team': title,
+              'teamLogo': '',
+              'goals': goals,
+            });
+          }
+        }
+        players.sort((a, b) => (b['goals'] as int).compareTo(a['goals'] as int));
+        return players;
+      }
+    }
+    return [];
+  }
+
   @override
   Widget build(BuildContext context) {
-    final future = leagueId != null
-        ? ApiService().fetchLeagueTopScorers(leagueId!)
-        : ApiService().fetchTeamTopScorers(teamId!);
-
     return Scaffold(
-      appBar: AppBar(title: Text('هدافو $title ⚽')),
+      appBar: AppBar(title: Text('هدافو $title')),
       body: FutureBuilder<List<Map<String, dynamic>>>(
-        future: future,
+        future: _fetchScorers(),
         builder: (context, snapshot) {
           if (snapshot.connectionState == ConnectionState.waiting) {
             return const Center(child: CircularProgressIndicator());
           } else if (!snapshot.hasData || snapshot.data!.isEmpty) {
             return const Center(
-                child: Text('لا تتوفر إحصائيات هدافين مسجلة حالياً'));
+              child: Text('لا تتوفر إحصائيات هدافين حالياً',
+                  style: TextStyle(color: Colors.grey)),
+            );
           }
 
           final scorers = snapshot.data!;
@@ -2106,49 +2656,86 @@ class TopScorersScreen extends StatelessWidget {
             itemCount: scorers.length,
             itemBuilder: (context, index) {
               final player = scorers[index];
-              final rank = index + 1;
+              final String photoUrl = player['photo'] ?? '';
+              final String teamLogo = player['teamLogo'] ?? '';
+
               return Card(
                 color: const Color(0xFF1E1E1E),
                 margin: const EdgeInsets.only(bottom: 8),
                 shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(10)),
                 child: ListTile(
-                  leading: CircleAvatar(
-                    backgroundColor: rank == 1
-                        ? const Color(0xFFB9A779)
-                        : const Color(0xFF054239),
-                    backgroundImage: (player['photo'] as String).isNotEmpty
-                        ? NetworkImage(player['photo'])
-                        : null,
-                    child: (player['photo'] as String).isEmpty
-                        ? Text('$rank',
-                            style: const TextStyle(
-                                color: Colors.white,
-                                fontWeight: FontWeight.bold))
-                        : null,
+                                    leading: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      SizedBox(
+                        width: 24,
+                        child: Text(
+                          '${index + 1}',
+                          style: TextStyle(
+                            fontWeight: FontWeight.bold,
+                            color: index < 3
+                                ? const Color(0xFFB9A779)
+                                : Colors.grey,
+                          ),
+                        ),
+                      ),
+                      ClipOval(
+                        child: Container(
+                          width: 42,
+                          height: 42,
+                          color: const Color(0xFF054239),
+                          child: photoUrl.isNotEmpty
+                              ? Image.network(
+                                  photoUrl,
+                                  fit: BoxFit.cover,
+                                  errorBuilder: (_, __, ___) => const Icon(
+                                    Icons.person,
+                                    size: 24,
+                                    color: Colors.white70,
+                                  ),
+                                )
+                              : const Icon(
+                                  Icons.person,
+                                  size: 24,
+                                  color: Colors.white70,
+                                ),
+                        ),
+                      ),
+                    ],
                   ),
                   title: Text(
-                    '$rank. ${player['name']}',
+                    player['name'],
                     style: const TextStyle(
                         fontWeight: FontWeight.bold, fontSize: 14),
                   ),
-                  subtitle: Text(
-                    player['team'] ?? '',
-                    style: const TextStyle(color: Colors.grey, fontSize: 12),
+                  subtitle: Row(
+                    children: [
+                      if (teamLogo.isNotEmpty) ...[
+                        Image.network(teamLogo, width: 14, height: 14),
+                        const SizedBox(width: 6),
+                      ],
+                      Text(
+                        player['team'],
+                        style:
+                            const TextStyle(color: Colors.grey, fontSize: 12),
+                      ),
+                    ],
                   ),
                   trailing: Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 12, vertical: 6),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                     decoration: BoxDecoration(
                       color: const Color(0xFF054239),
-                      borderRadius: BorderRadius.circular(20),
+                      borderRadius: BorderRadius.circular(8),
                     ),
                     child: Text(
                       '${player['goals']} ⚽',
                       style: const TextStyle(
-                          color: Color(0xFF33A87E),
-                          fontWeight: FontWeight.bold,
-                          fontSize: 14),
+                        color: Color(0xFF33A87E),
+                        fontWeight: FontWeight.bold,
+                        fontSize: 13,
+                      ),
                     ),
                   ),
                 ),
@@ -2159,4 +2746,7 @@ class TopScorersScreen extends StatelessWidget {
       ),
     );
   }
-} 
+}
+extension SafeFirstOrNull<T> on List<T> {
+  T? get firstOrNull => isEmpty ? null : first;
+}
